@@ -1,0 +1,13 @@
+/challenge_train.csv
+/inmuebles_semana.csv
+/predicciones.csv
+/diccionario_datos.md
+/Prueba Tecnica Cientifico de Datos.pdf
+/PLAN.md
+/.agents/
+/.codex/
+/.venv/
+__pycache__/
+*.py[cod]
+.ipynb_checkpoints/
+.DS_Store

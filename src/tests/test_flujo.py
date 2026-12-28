@@ -1,0 +1,101 @@
+"""Regresiones del contrato CSV y de los comandos de la entrega."""
+
+import csv
+from pathlib import Path
+import subprocess
+import sys
+from tempfile import TemporaryDirectory
+import unittest
+
+from src.datos import (
+    COLUMNAS_ENTRADA, OBJETIVO, RANGOS, descripciones_enmascaradas, escritura_atomica, leer_csv,
+)
+
+
+RAIZ = Path(__file__).resolve().parents[2]
+
+
+class FlujoCSV(unittest.TestCase):
+    def setUp(self):
+        temporal = TemporaryDirectory()
+        self.addCleanup(temporal.cleanup)
+        directorio = Path(temporal.name)
+        self.entrada = directorio / "lote válido.csv"
+        self.salida = directorio / "resultado" / "predicciones.csv"
+
+    def escribir_entrada(self, filas, columnas=COLUMNAS_ENTRADA):
+        with self.entrada.open("w", encoding="utf-8-sig", newline="") as archivo:
+            escritor = csv.DictWriter(archivo, fieldnames=columnas)
+            escritor.writeheader()
+            escritor.writerows(filas)
+
+    def ejecutar_inferencia(self):
+        return subprocess.run(
+            [sys.executable, "-B", "-m", "src.predecir", "--entrada", str(self.entrada),
+             "--salida", str(self.salida)],
+            cwd=RAIZ,
+            capture_output=True,
+            text=True,
+            timeout=20,
+        )
+
+    def test_predice_con_el_artefacto_y_conserva_los_uid_y_el_orden(self):
+        ids = ["0007", "NA", "A,9", "0007"]
+        self.escribir_entrada(
+            [
+                {"uid": uid, "latitude": "30.25", "longitude": "-97.75",
+                 "homeType": "Tipo nuevo", "description": "Listed at $450,000\nTwo bedrooms."}
+                for uid in ids
+            ],
+            columnas=tuple(reversed(COLUMNAS_ENTRADA)),
+        )
+        resultado = self.ejecutar_inferencia()
+        self.assertEqual(resultado.returncode, 0, resultado.stderr)
+        with self.salida.open(encoding="utf-8", newline="") as archivo:
+            lector = csv.DictReader(archivo)
+            self.assertEqual(lector.fieldnames, ["uid", OBJETIVO])
+            filas = list(lector)
+        self.assertEqual([fila["uid"] for fila in filas], ids)
+        self.assertTrue(all(fila[OBJETIVO] in RANGOS for fila in filas))
+
+    def test_lote_vacio_conserva_solo_el_encabezado(self):
+        self.escribir_entrada([])
+        resultado = self.ejecutar_inferencia()
+        self.assertEqual(resultado.returncode, 0, resultado.stderr)
+        self.assertEqual(self.salida.read_text(encoding="utf-8"), "uid,priceRange\n")
+
+    def test_entrada_invalida_no_sobrescribe_una_salida_existente(self):
+        self.escribir_entrada([{"uid": "x"}], columnas=("uid",))
+        self.salida.parent.mkdir()
+        self.salida.write_text("salida previa", encoding="utf-8")
+        resultado = self.ejecutar_inferencia()
+        self.assertNotEqual(resultado.returncode, 0)
+        self.assertIn("faltantes", resultado.stderr)
+        self.assertEqual(self.salida.read_text(encoding="utf-8"), "salida previa")
+
+    def test_rechaza_columna_objetivo_y_valores_numericos_invalidos(self):
+        self.escribir_entrada([{"uid": "x", OBJETIVO: RANGOS[0]}], (*COLUMNAS_ENTRADA, OBJETIVO))
+        with self.assertRaisesRegex(ValueError, OBJETIVO):
+            leer_csv(self.entrada)
+        self.escribir_entrada([{"uid": "x", "numOfBathrooms": "incorrecto"}])
+        with self.assertRaisesRegex(ValueError, "numOfBathrooms"):
+            leer_csv(self.entrada)
+
+    def test_enmascarado_respeta_los_marcadores_de_ausencia(self):
+        self.escribir_entrada([
+            {"uid": "1", "description": "None"},
+            {"uid": "2", "description": "Listed at $450,000"},
+        ])
+        datos = leer_csv(self.entrada)
+        self.assertEqual(descripciones_enmascaradas(datos["description"]).tolist(),
+                         ["", "Listed at  monto_oculto "])
+
+    def test_falla_la_escritura_sin_publicar_un_archivo_parcial(self):
+        self.salida.parent.mkdir()
+        self.salida.write_text("salida previa", encoding="utf-8")
+        with self.assertRaisesRegex(RuntimeError, "fallo durante la escritura"):
+            with escritura_atomica(self.salida) as temporal:
+                temporal.write_text("salida parcial", encoding="utf-8")
+                raise RuntimeError("fallo durante la escritura")
+        self.assertEqual(self.salida.read_text(encoding="utf-8"), "salida previa")
+        self.assertEqual(list(self.salida.parent.iterdir()), [self.salida])
