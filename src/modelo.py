@@ -42,8 +42,19 @@ class ModeloPrecios:
         return (1 - self.peso_texto) * tabular + self.peso_texto * texto
 
     def predecir(self, datos: pd.DataFrame) -> list[str]:
-        indices = self.probabilidades(datos).argmax(axis=1)
-        return [RANGOS[indice] for indice in indices]
+        rangos, _ = self.predecir_con_probabilidad(datos)
+        return rangos
+
+    def predecir_con_probabilidad(self, datos: pd.DataFrame) -> tuple[list[str], np.ndarray]:
+        """Devuelve cada rango elegido junto con su probabilidad sin calibrar."""
+        rangos, probabilidades = self.rangos_probables(datos)
+        return rangos[:, 0].tolist(), probabilidades[:, 0]
+
+    def rangos_probables(self, datos: pd.DataFrame) -> tuple[np.ndarray, np.ndarray]:
+        """Ordena los rangos por probabilidad sin calibrar para cada fila."""
+        probabilidades = self.probabilidades(datos)
+        indices = np.argsort(-probabilidades, axis=1, kind="stable")
+        return np.asarray(RANGOS)[indices], np.take_along_axis(probabilidades, indices, axis=1)
 
 
 def ajustar_modelo(datos: pd.DataFrame, ruta_config: Path = RUTA_CONFIG) -> ModeloPrecios:

@@ -5,6 +5,7 @@ from pathlib import Path
 import subprocess
 import sys
 from tempfile import TemporaryDirectory
+import tomllib
 import unittest
 
 from src.datos import (
@@ -30,10 +31,10 @@ class FlujoCSV(unittest.TestCase):
             escritor.writeheader()
             escritor.writerows(filas)
 
-    def ejecutar_inferencia(self):
+    def ejecutar_inferencia(self, *opciones):
         return subprocess.run(
             [sys.executable, "-B", "-m", "src.predecir", "--entrada", str(self.entrada),
-             "--salida", str(self.salida)],
+             "--salida", str(self.salida), *opciones],
             cwd=RAIZ,
             capture_output=True,
             text=True,
@@ -61,9 +62,45 @@ class FlujoCSV(unittest.TestCase):
 
     def test_lote_vacio_conserva_solo_el_encabezado(self):
         self.escribir_entrada([])
-        resultado = self.ejecutar_inferencia()
-        self.assertEqual(resultado.returncode, 0, resultado.stderr)
-        self.assertEqual(self.salida.read_text(encoding="utf-8"), "uid,priceRange\n")
+        for opciones, encabezado in (
+            ((), "uid,priceRange\n"),
+            (("--incluir-probabilidad",), "uid,priceRange,probabilidad_rango\n"),
+            (("--incluir-segundo-rango",),
+             "uid,priceRange,probabilidad_rango,segundo_rango,probabilidad_segundo_rango\n"),
+        ):
+            with self.subTest(opciones=opciones):
+                resultado = self.ejecutar_inferencia(*opciones)
+                self.assertEqual(resultado.returncode, 0, resultado.stderr)
+                self.assertEqual(self.salida.read_text(encoding="utf-8"), encabezado)
+
+    def test_exporta_las_probabilidades_de_los_rangos_solicitados(self):
+        self.escribir_entrada([
+            {"uid": "007", "latitude": "30.25", "longitude": "-97.75", "numOfBedrooms": "2"},
+            {"uid": "NA", "latitude": "30.42", "longitude": "-97.88", "numOfBedrooms": "5"},
+        ])
+        datos = leer_csv(self.entrada)
+        modelo = cargar_modelo(RAIZ / RUTA_MODELO)
+        probabilidades = modelo.probabilidades(datos)
+        for opcion, columnas_extra in (
+            ("--incluir-probabilidad", []),
+            ("--incluir-segundo-rango", ["segundo_rango", "probabilidad_segundo_rango"]),
+        ):
+            with self.subTest(opcion=opcion):
+                resultado = self.ejecutar_inferencia(opcion)
+                self.assertEqual(resultado.returncode, 0, resultado.stderr)
+                with self.salida.open(encoding="utf-8", newline="") as archivo:
+                    lector = csv.DictReader(archivo)
+                    self.assertEqual(lector.fieldnames, ["uid", OBJETIVO, "probabilidad_rango", *columnas_extra])
+                    filas = list(lector)
+                self.assertEqual([fila["uid"] for fila in filas], ["007", "NA"])
+                self.assertEqual([fila[OBJETIVO] for fila in filas], modelo.predecir(datos))
+                for fila, valores in zip(filas, probabilidades, strict=True):
+                    orden = sorted(range(len(valores)), key=lambda indice: -valores[indice])
+                    self.assertEqual(fila[OBJETIVO], RANGOS[orden[0]])
+                    self.assertAlmostEqual(float(fila["probabilidad_rango"]), valores[orden[0]])
+                    if columnas_extra:
+                        self.assertEqual(fila["segundo_rango"], RANGOS[orden[1]])
+                        self.assertAlmostEqual(float(fila["probabilidad_segundo_rango"]), valores[orden[1]])
 
     def test_entrada_invalida_no_sobrescribe_una_salida_existente(self):
         self.escribir_entrada([{"uid": "x"}], columnas=("uid",))
@@ -97,6 +134,11 @@ class FlujoCSV(unittest.TestCase):
         self.assertEqual(modelo.metadatos["configuracion"]["peso_texto"], modelo.peso_texto)
         self.assertGreater(modelo.metadatos["filas"], 0)
         self.assertIn("catboost", modelo.metadatos["versiones"])
+
+    def test_artefacto_usa_tfidf_y_la_configuracion_de_entrega(self):
+        modelo = cargar_modelo(RAIZ / RUTA_MODELO)
+        self.assertEqual(list(modelo.texto.named_steps), ["featureunion", "logisticregression"])
+        self.assertEqual(modelo.metadatos["configuracion"], tomllib.loads(RUTA_CONFIG.read_text(encoding="utf-8")))
 
     def test_entrenamiento_rechaza_peso_invalido_y_conserva_modelo_existente(self):
         self.escribir_entrada(
