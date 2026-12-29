@@ -10,6 +10,7 @@ import unittest
 from src.datos import (
     COLUMNAS_ENTRADA, OBJETIVO, RANGOS, descripciones_enmascaradas, escritura_atomica, leer_csv,
 )
+from src.modelo import RUTA_CONFIG, RUTA_MODELO, cargar_modelo
 
 
 RAIZ = Path(__file__).resolve().parents[2]
@@ -89,6 +90,43 @@ class FlujoCSV(unittest.TestCase):
         datos = leer_csv(self.entrada)
         self.assertEqual(descripciones_enmascaradas(datos["description"]).tolist(),
                          ["", "Listed at  monto_oculto "])
+
+    def test_artefacto_incluye_clases_configuracion_y_versiones(self):
+        modelo = cargar_modelo(RAIZ / RUTA_MODELO)
+        self.assertEqual(modelo.metadatos["clases"], RANGOS)
+        self.assertEqual(modelo.metadatos["configuracion"]["peso_texto"], modelo.peso_texto)
+        self.assertGreater(modelo.metadatos["filas"], 0)
+        self.assertIn("catboost", modelo.metadatos["versiones"])
+
+    def test_entrenamiento_rechaza_peso_invalido_y_conserva_modelo_existente(self):
+        self.escribir_entrada(
+            [{"uid": str(i), OBJETIVO: rango} for i, rango in enumerate(RANGOS)],
+            columnas=(*COLUMNAS_ENTRADA, OBJETIVO),
+        )
+        config = self.entrada.with_name("invalida.toml")
+        configuracion = RUTA_CONFIG.read_text(encoding="utf-8").splitlines()
+        config.write_text(
+            "\n".join(
+                "peso_texto = 2" if linea.startswith("peso_texto =") else linea
+                for linea in configuracion
+            ),
+            encoding="utf-8",
+        )
+        modelo = self.entrada.with_name("modelo.joblib")
+        modelo.write_bytes(b"artefacto previo")
+
+        resultado = subprocess.run(
+            [sys.executable, "-B", "-m", "src.entrenar", "--datos", str(self.entrada),
+             "--modelo", str(modelo), "--config", str(config)],
+            cwd=RAIZ,
+            capture_output=True,
+            text=True,
+            timeout=20,
+        )
+
+        self.assertNotEqual(resultado.returncode, 0)
+        self.assertIn("peso_texto", resultado.stderr)
+        self.assertEqual(modelo.read_bytes(), b"artefacto previo")
 
     def test_falla_la_escritura_sin_publicar_un_archivo_parcial(self):
         self.salida.parent.mkdir()

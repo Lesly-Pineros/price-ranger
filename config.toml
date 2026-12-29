@@ -1,0 +1,13 @@
+# Configuración seleccionada en el notebook de experimentación.
+semilla = 42
+peso_texto = 0.15
+
+[catboost]
+iterations = 750
+depth = 7
+learning_rate = 0.07
+l2_leaf_reg = 6.0
+
+[logistica]
+alpha = 0.2
+max_iter = 350

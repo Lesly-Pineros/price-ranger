@@ -8,6 +8,8 @@ El [notebook ejecutado](notebooks/01_experimentacion.ipynb) documenta la explora
 
 El diseño de producción cubre la ejecución semanal, la consulta de predicciones por BI y la evaluación por cohorte cuando se formalizan las ventas. [Diagrama de arquitectura](arquitectura_batch.pdf).
 
+La [guía de sustentación](SUSTENTACION.md) resume las decisiones de modelado y los supuestos que se deben validar en producción.
+
 ## 2. Entorno de ejecución
 
 Se verificó con Python **3.14.4** y `pip` en macOS sobre ARM64. Desde la raíz del proyecto, crea el entorno e instala las versiones fijadas en `requirements.txt`.
@@ -25,10 +27,16 @@ Para volver a ejecutar el notebook en Jupyter o en un editor compatible, selecci
 Con el entorno activo, ejecuta desde la raíz.
 
 ```bash
-python -B -m src.entrenar --datos challenge_train.csv --modelo models/modelo_price_range.joblib
+python -B -m src.entrenar --datos challenge_train.csv --modelo models/modelo_price_range.joblib --config config.toml
 ```
 
-El comando valida el esquema y las clases, prepara las variables, entrena ambos estimadores y guarda el artefacto en `models/`. El artefacto de entrega se ajustó con las 9.990 filas etiquetadas. Las métricas de la sección 1 corresponden al ensayo anterior con la partición reservada.
+El comando valida el esquema y las clases, prepara las variables, entrena ambos estimadores y guarda el artefacto en `models/`. `config.toml` contiene la semilla, el peso asignado al texto y los hiperparámetros de CatBoost y de la regresión logística. El artefacto de entrega se ajustó con las 9.990 filas etiquetadas. Las métricas de la sección 1 corresponden al ensayo anterior con la partición reservada.
+
+El artefacto guarda las clases, la configuración del ajuste, el número de filas, la fecha UTC y las versiones del entorno. Se pueden consultar así.
+
+```bash
+python -B -c 'from pprint import pprint; from src.modelo import RUTA_MODELO, cargar_modelo; pprint(cargar_modelo(RUTA_MODELO).metadatos)'
+```
 
 ## 4. Inferencia
 
@@ -41,7 +49,7 @@ python -B -m src.predecir \
   --modelo models/modelo_price_range.joblib
 ```
 
-La salida contiene `uid,priceRange`, una fila por registro y en el mismo orden que el CSV de entrada. `uid` se procesa como texto para conservar ceros iniciales. Si el lote trae solo encabezados, la salida contiene solo sus encabezados. Las columnas requeridas faltantes, las columnas de más y los valores numéricos mal formados generan un mensaje y un código de salida distinto de cero.
+La inferencia usa el modelo ajustado y el peso guardado en el artefacto. La salida contiene `uid,priceRange`, una fila por registro y en el mismo orden que el CSV de entrada. `uid` se procesa como texto para conservar ceros iniciales. Si el lote trae solo encabezados, la salida contiene solo sus encabezados. Las columnas requeridas faltantes, las columnas de más y los valores numéricos mal formados generan un mensaje y un código de salida distinto de cero.
 
 Para verificar el flujo empaquetado con entradas de prueba, ejecuta `python -B -m unittest discover -s src/tests`.
 
@@ -51,7 +59,7 @@ Coloca `challenge_train.csv` en la raíz, junto a este README, o pasa su ubicaci
 
 ## 6. Declaración de uso de IA generativa
 
-Se utilizó **OpenAI Codex** para planear el trabajo, implementar el notebook y los comandos, revisar el código, preparar pruebas y redactar este README. El flujo consistió en leer el enunciado y el diccionario, proponer candidatos, fijar una partición por grupos, ejecutar la validación y la prueba reservada, y trasladar la configuración seleccionada a código modular. Las cifras provienen de ejecuciones verificadas y el flujo modular se prueba con los comandos documentados.
+Se utilizó **OpenAI Codex** para planear el trabajo, implementar el notebook y los comandos, revisar el código, preparar pruebas y redactar la documentación. El flujo consistió en leer el enunciado y el diccionario, proponer candidatos, fijar una partición por grupos, ejecutar la validación y la prueba reservada, y trasladar la configuración seleccionada a código modular. Las cifras provienen de ejecuciones verificadas y el flujo modular se prueba con los comandos documentados.
 
 ## 7. Limitaciones y retos
 
@@ -63,4 +71,4 @@ Se utilizó **OpenAI Codex** para planear el trabajo, implementar el notebook y 
 
 - Validar con datos operativos la publicación semanal, el vínculo entre anuncios y ventas, y la ventana inicial de madurez de 10 semanas que propone el diagrama.
 - Evaluar la calibración y el costo de los errores de varios rangos antes de definir un umbral de revisión manual.
-- Validar en una cohorte independiente la variante que extrae superficie de los anuncios. La mejora observada en validación cruzada fue de 0,005 de F1 macro y su intervalo de remuestreo incluyó cero.
+- Evaluar en una cohorte independiente si extraer superficie de las descripciones mejora el modelo.

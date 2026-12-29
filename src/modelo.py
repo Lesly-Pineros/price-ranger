@@ -1,7 +1,11 @@
 """Combinación de CatBoost y TF-IDF seleccionada en el notebook."""
 
 from dataclasses import dataclass
+from datetime import datetime, timezone
+from importlib.metadata import version
 from pathlib import Path
+import platform
+import tomllib
 
 from catboost import CatBoostClassifier
 import joblib
@@ -19,9 +23,8 @@ from .datos import (
 
 
 RUTA_MODELO = Path("models/modelo_price_range.joblib")
-SEMILLA = 42
+RUTA_CONFIG = Path(__file__).resolve().parents[1] / "config.toml"
 HILOS = 4
-PESO_TEXTO = 0.15
 
 
 @dataclass(frozen=True)
@@ -29,6 +32,7 @@ class ModeloPrecios:
     tabular: CatBoostClassifier
     texto: Pipeline
     peso_texto: float
+    metadatos: dict | None = None
 
     def probabilidades(self, datos: pd.DataFrame) -> np.ndarray:
         if datos.empty:
@@ -42,16 +46,31 @@ class ModeloPrecios:
         return [RANGOS[indice] for indice in indices]
 
 
-def ajustar_modelo(datos: pd.DataFrame) -> ModeloPrecios:
+def ajustar_modelo(datos: pd.DataFrame, ruta_config: Path = RUTA_CONFIG) -> ModeloPrecios:
+    with ruta_config.open("rb") as archivo:
+        config = tomllib.load(archivo)
+    try:
+        semilla = config["semilla"]
+        peso_texto = config["peso_texto"]
+        catboost = config["catboost"]
+        logistica = config["logistica"]
+    except KeyError as error:
+        raise ValueError(f"Falta la clave {error} en {ruta_config}.") from error
+    if type(semilla) is not int or not 0 <= semilla < 2**32:
+        raise ValueError("La semilla debe ser un entero entre 0 y 4294967295.")
+    if type(peso_texto) not in (int, float) or not 0 <= peso_texto <= 1:
+        raise ValueError("El peso_texto debe ser un número entre 0 y 1.")
+    if not isinstance(catboost, dict) or set(catboost) != {"iterations", "depth", "learning_rate", "l2_leaf_reg"}:
+        raise ValueError("[catboost] requiere iterations, depth, learning_rate y l2_leaf_reg.")
+    if not isinstance(logistica, dict) or set(logistica) != {"alpha", "max_iter"}:
+        raise ValueError("[logistica] requiere alpha y max_iter.")
+
     clases = pd.Categorical(datos[OBJETIVO], categories=RANGOS, ordered=True).codes
     tabular = CatBoostClassifier(
-        iterations=750,
-        depth=7,
-        learning_rate=0.07,
-        l2_leaf_reg=6.0,
+        **catboost,
         loss_function="MultiClass",
         cat_features=[*CATEGORICAS, *CELDAS_ESPACIALES],
-        random_seed=SEMILLA,
+        random_seed=semilla,
         verbose=False,
         thread_count=HILOS,
         allow_writing_files=False,
@@ -66,7 +85,7 @@ def ajustar_modelo(datos: pd.DataFrame) -> ModeloPrecios:
         ],
         transformer_weights={"palabras": 1.0, "caracteres": 0.65},
     )
-    texto = make_pipeline(tfidf, LogisticRegression(alpha=0.2, max_iter=350, random_state=SEMILLA))
+    texto = make_pipeline(tfidf, LogisticRegression(**logistica, random_state=semilla))
 
     with threadpool_limits(limits=HILOS):
         tabular.fit(variables_tabulares(datos), clases)
@@ -75,7 +94,20 @@ def ajustar_modelo(datos: pd.DataFrame) -> ModeloPrecios:
     orden = np.arange(len(RANGOS))
     if not np.array_equal(tabular.classes_, orden) or not np.array_equal(texto.classes_, orden):
         raise ValueError("Los modelos deben ajustarse con los cinco rangos de priceRange.")
-    return ModeloPrecios(tabular=tabular, texto=texto, peso_texto=PESO_TEXTO)
+    metadatos = {
+        "entrenado_utc": datetime.now(timezone.utc).isoformat(timespec="seconds"),
+        "filas": len(datos),
+        "clases": RANGOS,
+        "configuracion": config,
+        "versiones": {
+            "python": platform.python_version(),
+            **{
+                nombre: version(nombre)
+                for nombre in ("catboost", "joblib", "numpy", "pandas", "scikit-learn", "scipy")
+            },
+        },
+    }
+    return ModeloPrecios(tabular=tabular, texto=texto, peso_texto=peso_texto, metadatos=metadatos)
 
 
 def guardar_modelo(modelo: ModeloPrecios, ruta: Path) -> None:
